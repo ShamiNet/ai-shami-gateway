@@ -1,300 +1,40 @@
 import { INDEX_HTML } from './ui.js';
+import {
+  GATEWAY_CONFIG,
+  DAILY_TOKEN_LIMITS,
+  DEFAULT_USER_PERMISSIONS,
+  ADMIN_PERMISSIONS,
+  GEMINI_KEYS,
+  BASE_PROVIDERS,
+  GEMMA4_IDS,
+  FLASH_LITE_IDS,
+  TTS_IDS,
+  NANO_BANANA_IDS,
+  NANO_BANANA_PRO_IDS,
+  BASE_ROUTING,
+  DEFAULT_SKILLS,
+} from './config/providers.js';
+import {
+  corsHeaders,
+  jsonResponse,
+  forbiddenResponse,
+  timingSafeCompare,
+  bytesToHex,
+  hexToBytes,
+  hashPassword,
+  verifyPassword,
+  parsePermissions,
+  arrayBufferToBase64,
+  base64ToUint8Array,
+  detectImageMime,
+  guessExtension,
+  pcmToWav,
+} from './utils/helpers.js';
 
 // @ts-nocheck
 // ============================================================================
 // 1) الإعدادات العامة، الحدود اليومية، قائمة المزوّدين، والتوجيه
 // ============================================================================
-const GATEWAY_CONFIG = {
-  timeoutMs: 25_000,                // المهلة القصوى لأي مزوّد (25 ثانية)
-  defaultCooldownSec: 60,           // مدة الإيقاف الافتراضية عند الخطأ (دقيقة)
-  maxMessagesPerProject: 30,        // آخر 30 رسالة محفوظة لكل مشروع في D1
-  dailyLimitStopRatio: 0.95,        // إيقاف المزوّد قبل بلوغ الحد بـ 5%
-  maxUploadBytes: 15 * 1024 * 1024, // الحد الأقصى لحجم الملف المرفوع (15MB)
-  sessionTtlDays: 7,                // مدة صلاحية جلسة المستخدم (7 أيام)
-  githubMaxFilesPerImport: 28,      // حد آمن للبقاء ضمن 50 subrequest في الطبقة المجانية
-  githubMaxTotalChars: 55_000,      // الحد الأقصى لسياق كود GitHub المحقون للنموذج
-  githubMaxSingleFileChars: 18_000, // الحد الأقصى لحجم الملف الواحد عند الاستيراد
-};
-
-const DAILY_TOKEN_LIMITS = {
-  groq_gpt_oss: 200_000,
-  openrouter_nemotron: 100_000,
-  nvidia_nemotron_lightning: 500_000,
-  cf_chat: 250_000,
-  cf_vision: 100_000,
-  google_gemma4: 1_000_000,
-  google_flash_lite: 1_000_000,
-};
-
-const DEFAULT_USER_PERMISSIONS = {
-  chat: true,
-  vision: true,
-  image: false,
-  video: false,
-  tts: false,
-  skills: true,
-  manual_model: false,
-  gallery: false,
-  quota_view: false,
-};
-
-const ADMIN_PERMISSIONS = {
-  chat: true,
-  vision: true,
-  image: true,
-  video: true,
-  tts: true,
-  skills: true,
-  manual_model: true,
-  gallery: true,
-  quota_view: true,
-};
-
-// الحسابات الأربعة الأولى Pro (أولوية أولى في Auto وحدود مرتفعة)، تليها الحسابات المجانية
-const GEMINI_KEYS = [
-  { suffix: '_6', label: 'SHAMIWOORK', secret: 'GEMINI_KEY_SHAMIWOORK', tier: 'pro',  dailyLimit: 10000, dailyTokenLimit: 10_000_000, ttsLimit: 1000 },
-  { suffix: '_2', label: 'SHAMNETP',   secret: 'GEMINI_KEY_SHAMNETP',   tier: 'pro',  dailyLimit: 10000, dailyTokenLimit: 10_000_000, ttsLimit: 1000 },
-  { suffix: '_3', label: 'BAYNANCISH', secret: 'GEMINI_KEY_BAYNANCISH', tier: 'pro',  dailyLimit: 10000, dailyTokenLimit: 10_000_000, ttsLimit: 1000 },
-  { suffix: '_5', label: 'KLOKLOP6',   secret: 'GEMINI_KEY_KLOKLOP6',   tier: 'pro',  dailyLimit: 10000, dailyTokenLimit: 10_000_000, ttsLimit: 1000 },
-  { suffix: '',   label: 'SHAMI313P',  secret: 'GEMINI_KEY_SHAMI313P',  tier: 'free', dailyLimit: 1500,  dailyTokenLimit: 1_000_000,  ttsLimit: 100  },
-  { suffix: '_4', label: 'KLOKLOP8',   secret: 'GEMINI_KEY_KLOKLOP8',   tier: 'free', dailyLimit: 1500,  dailyTokenLimit: 1_000_000,  ttsLimit: 100  },
-];
-
-const BASE_PROVIDERS = {
-  groq_gpt_oss: {
-    id: 'groq_gpt_oss',
-    name: 'Groq (gpt-oss-120b)',
-    type: 'openai',
-    endpoint: 'https://api.groq.com/openai/v1/chat/completions',
-    model: 'openai/gpt-oss-120b',
-    secretKey: 'GROQ_KEY',
-    tasks: ['chat', 'code'],
-    dailyLimit: 1000,
-    dailyTokenLimit: DAILY_TOKEN_LIMITS.groq_gpt_oss,
-  },
-  openrouter_nemotron: {
-    id: 'openrouter_nemotron',
-    name: 'OpenRouter (Free Router)',
-    type: 'openai',
-    endpoint: 'https://openrouter.ai/api/v1/chat/completions',
-    model: 'openrouter/free',
-    secretKey: 'OPENROUTER_KEY',
-    tasks: ['code', 'chat'],
-    dailyLimit: 50,
-    dailyTokenLimit: DAILY_TOKEN_LIMITS.openrouter_nemotron,
-    extraHeaders: {
-      'HTTP-Referer': 'https://aishami.devdrond-shami-shop.workers.dev',
-      'X-Title': 'AI Shami Gateway Pro',
-    },
-  },
-  nvidia_nemotron_lightning: {
-    id: 'nvidia_nemotron_lightning',
-    name: 'NVIDIA NIM (Nemotron Super 49B)',
-    type: 'openai',
-    endpoint: 'https://integrate.api.nvidia.com/v1/chat/completions',
-    model: 'nvidia/llama-3.3-nemotron-super-49b-v1',
-    secretKey: 'NVIDIA_KEY',
-    tasks: ['chat', 'code'],
-    dailyLimit: 1000,
-    dailyTokenLimit: DAILY_TOKEN_LIMITS.nvidia_nemotron_lightning,
-  },
-  cf_chat: {
-    id: 'cf_chat',
-    name: 'Cloudflare Workers AI (Llama 3.3 70B)',
-    type: 'cf_chat',
-    model: '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
-    secretKey: null,
-    tasks: ['chat', 'code'],
-    dailyLimit: 500,
-    dailyTokenLimit: DAILY_TOKEN_LIMITS.cf_chat,
-  },
-  cf_vision: {
-    id: 'cf_vision',
-    name: 'Cloudflare Workers AI (Vision 11B)',
-    type: 'cf_vision',
-    model: '@cf/meta/llama-3.2-11b-vision-instruct',
-    secretKey: null,
-    tasks: ['vision'],
-    dailyLimit: 200,
-    dailyTokenLimit: DAILY_TOKEN_LIMITS.cf_vision,
-  },
-  cf_flux: {
-    id: 'cf_flux',
-    name: 'Cloudflare Workers AI (FLUX.1 Schnell)',
-    type: 'cf_flux',
-    model: '@cf/black-forest-labs/flux-1-schnell',
-    secretKey: null,
-    tasks: ['image'],
-    dailyLimit: 100,
-    dailyTokenLimit: 0,
-  },
-  cf_sdxl_lightning: {
-    id: 'cf_sdxl_lightning',
-    name: 'Cloudflare Workers AI (SDXL Lightning)',
-    type: 'cf_flux',
-    model: '@cf/bytedance/stable-diffusion-xl-lightning',
-    secretKey: null,
-    tasks: ['image'],
-    dailyLimit: 100,
-    dailyTokenLimit: 0,
-  },
-  ltx_video_api: {
-    id: 'ltx_video_api',
-    name: 'LTX-Video (Direct API)',
-    type: 'ltx_api',
-    endpoint: 'https://api.ltx.video/v1/text-to-video',
-    model: 'ltx-video',
-    secretKey: 'LTX_API_KEY',
-    tasks: ['video'],
-    dailyLimit: 50,
-    dailyTokenLimit: 0,
-  },
-  ltx_video_hf: {
-    id: 'ltx_video_hf',
-    name: 'LTX-Video (Hugging Face Free)',
-    type: 'ltx_hf',
-    endpoint: 'https://router.huggingface.co/hf-inference/models/Lightricks/LTX-Video',
-    model: 'Lightricks/LTX-Video',
-    secretKey: 'HF_API_KEY',
-    tasks: ['video'],
-    dailyLimit: 30,
-    dailyTokenLimit: 0,
-  },
-};
-
-for (const k of GEMINI_KEYS) {
-  const tag = k.tier === 'pro' ? `${k.label} ★Pro` : k.label;
-  const reqLimit = k.dailyLimit || 1500;
-  const tokLimit = k.dailyTokenLimit ?? DAILY_TOKEN_LIMITS.google_gemma4;
-  const ttsLimit = k.ttsLimit || 100;
-
-  BASE_PROVIDERS[`google_gemma4${k.suffix}`] = {
-    id: `google_gemma4${k.suffix}`,
-    name: `Google Gemma 4 (${tag})`,
-    type: 'openai',
-    endpoint: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
-    model: 'gemma-4-26b-a4b-it',
-    secretKey: k.secret,
-    tasks: ['chat', 'code'],
-    dailyLimit: reqLimit,
-    dailyTokenLimit: tokLimit,
-    mergeSystemIntoUser: true,
-  };
-  BASE_PROVIDERS[`google_flash_lite${k.suffix}`] = {
-    id: `google_flash_lite${k.suffix}`,
-    name: `Google Flash-Lite Vision (${tag})`,
-    type: 'openai',
-    endpoint: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
-    model: 'gemini-flash-lite-latest',
-    secretKey: k.secret,
-    tasks: ['vision', 'chat'],
-    dailyLimit: reqLimit,
-    dailyTokenLimit: tokLimit,
-  };
-  BASE_PROVIDERS[`google_tts${k.suffix}`] = {
-    id: `google_tts${k.suffix}`,
-    name: `Google Gemini TTS (${tag})`,
-    type: 'google_tts',
-    endpoint: 'https://generativelanguage.googleapis.com/v1beta/models',
-    model: 'gemini-2.5-flash-preview-tts',
-    secretKey: k.secret,
-    tasks: ['tts'],
-    dailyLimit: ttsLimit,
-    dailyTokenLimit: 0,
-  };
-  if (k.tier === 'pro') {
-    BASE_PROVIDERS[`google_nano_banana${k.suffix}`] = {
-      id: `google_nano_banana${k.suffix}`,
-      name: `Nano Banana 2.1 (${tag})`,
-      type: 'google_image',
-      endpoint: 'https://generativelanguage.googleapis.com/v1beta/models',
-      model: 'gemini-nano-banana-2.1',
-      secretKey: k.secret,
-      tasks: ['image'],
-      dailyLimit: 500,
-      dailyTokenLimit: 0,
-    };
-    BASE_PROVIDERS[`google_nano_banana_pro${k.suffix}`] = {
-      id: `google_nano_banana_pro${k.suffix}`,
-      name: `Nano Banana Pro (${tag})`,
-      type: 'google_image',
-      endpoint: 'https://generativelanguage.googleapis.com/v1beta/models',
-      model: 'gemini-3-pro-image',
-      secretKey: k.secret,
-      tasks: ['image'],
-      dailyLimit: 300,
-      dailyTokenLimit: 0,
-    };
-  }
-}
-
-const GEMMA4_IDS = GEMINI_KEYS.map((k) => `google_gemma4${k.suffix}`);
-const FLASH_LITE_IDS = GEMINI_KEYS.map((k) => `google_flash_lite${k.suffix}`);
-const TTS_IDS = GEMINI_KEYS.map((k) => `google_tts${k.suffix}`);
-const NANO_BANANA_IDS = GEMINI_KEYS.filter((k) => k.tier === 'pro').map((k) => `google_nano_banana${k.suffix}`);
-const NANO_BANANA_PRO_IDS = GEMINI_KEYS.filter((k) => k.tier === 'pro').map((k) => `google_nano_banana_pro${k.suffix}`);
-
-const BASE_ROUTING = {
-  image: ['cf_flux', 'cf_sdxl_lightning', ...NANO_BANANA_IDS],
-  chat: [
-    ...GEMMA4_IDS,
-    'groq_gpt_oss',
-    'nvidia_nemotron_lightning',
-    'openrouter_nemotron',
-    'cf_chat',
-  ],
-  code: [
-    'openrouter_nemotron',
-    'groq_gpt_oss',
-    'nvidia_nemotron_lightning',
-    ...GEMMA4_IDS,
-    'cf_chat',
-  ],
-  vision: [...FLASH_LITE_IDS, 'cf_vision'],
-  image: ['cf_flux', 'cf_sdxl_lightning'],
-  video: ['ltx_video_api', 'ltx_video_hf'],
-  tts: [...TTS_IDS],
-};
-
-const DEFAULT_SKILLS = [
-  {
-    slug: 'code',
-    name: 'مهندس برمجيات محترف',
-    description: 'كتابة وتصحيح أكواد نظيفة وجاهزة للإنتاج مع شرح مختصر.',
-    system_prompt:
-      'أنت مهندس برمجيات خبير. اكتب كوداً نظيفاً وآمناً وجاهزاً للتشغيل المباشر بدون اختصار أو TODO، واشرح نقاط التعديل بإيجاز ووضوح باللغة العربية.',
-    preferred_model: 'auto:code',
-    temperature: 0.3,
-  },
-  {
-    slug: 'translate',
-    name: 'مترجم احترافي ثنائي اللغة',
-    description: 'ترجمة دقيقة وطبيعية بين العربية والإنجليزية مع الحفاظ على المصطلحات.',
-    system_prompt:
-      'أنت مترجم محترف. إذا كان النص بالإنجليزية ترجمه إلى عربية فصيحة سلسة، وإذا كان بالعربية ترجمه إلى إنجليزية احترافية طبيعية. حافظ على المصطلحات التقنية كما هي ولا تضف شروحات غير مطلوبة.',
-    preferred_model: 'auto:chat',
-    temperature: 0.4,
-  },
-  {
-    slug: 'summarize',
-    name: 'ملخّص ذكي للنصوص والملفات',
-    description: 'تلخيص المقالات والملفات إلى نقاط عملية قابلة للتنفيذ.',
-    system_prompt:
-      'لخّص المحتوى المرفق أو النص المرسل إلى: 1) الفكرة الرئيسية في سطرين، 2) أهم النقاط في قائمة مختصرة، 3) خطوات عملية مقترحة.',
-    preferred_model: 'auto:chat',
-    temperature: 0.4,
-  },
-  {
-    slug: 'artifact',
-    name: 'مصمم واجهات HTML / Artifacts',
-    description: 'إنشاء صفحات ويب وأدوات تفاعلية كاملة بملف HTML واحد للمعاينة الحية.',
-    system_prompt:
-      'أنشئ صفحة أو أداة ويب تفاعلية كاملة وجميلة داخل كتلة كود واحدة فقط بصيغة ```html تحتوي على HTML وCSS وJavaScript المدمجة بالكامل لتعمل فوراً في المعاينة الحية (Artifact) بدعم كامل للغة العربية RTL.',
-    preferred_model: 'auto:code',
-    temperature: 0.5,
-  },
-];
-
 let extraTablesReady = false;
 
 // ============================================================================
@@ -308,6 +48,8 @@ export default {
     if (request.method === 'OPTIONS') {
       return new Response(null, { status: 204, headers: corsHeaders() });
     }
+
+    if (path === '/favicon.ico') { return new Response(null, { status: 204 }); }
 
     if (path === '/' && request.method === 'GET') {
       return new Response(INDEX_HTML, {
@@ -467,74 +209,6 @@ export default {
 // ============================================================================
 // 3) المصادقة (GATEWAY_KEY + حسابات المستخدمين)، التشفير، و CORS
 // ============================================================================
-function corsHeaders(extra = {}) {
-  return {
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Gateway-Key, X-Project-Id',
-    'Access-Control-Expose-Headers':
-      'X-Gateway-Provider, X-Gateway-Model, X-Gateway-Skipped, X-Gateway-Latency-Ms, X-Gateway-Skill',
-    ...extra,
-  };
-}
-
-function jsonResponse(data, status = 200, extraHeaders = {}) {
-  return new Response(JSON.stringify(data, null, 2), {
-    status,
-    headers: corsHeaders({ 'Content-Type': 'application/json; charset=utf-8', ...extraHeaders }),
-  });
-}
-
-function forbiddenResponse(message) {
-  return jsonResponse({ error: { message: message || 'Forbidden', type: 'permission_error' } }, 403);
-}
-
-function timingSafeCompare(a, b) {
-  if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return diff === 0;
-}
-
-function bytesToHex(bytes) {
-  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-}
-
-function hexToBytes(hex) {
-  const out = new Uint8Array(hex.length / 2);
-  for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
-  return out;
-}
-
-async function hashPassword(password, saltHex) {
-  const enc = new TextEncoder();
-  const salt = saltHex ? hexToBytes(saltHex) : crypto.getRandomValues(new Uint8Array(16));
-  const keyMaterial = await crypto.subtle.importKey('raw', enc.encode(String(password)), 'PBKDF2', false, ['deriveBits']);
-  const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', salt, iterations: 100000, hash: 'SHA-256' }, keyMaterial, 256);
-  return `${bytesToHex(salt)}:${bytesToHex(new Uint8Array(bits))}`;
-}
-
-async function verifyPassword(password, storedHash) {
-  const parts = String(storedHash || '').split(':');
-  if (parts.length !== 2) return false;
-  return timingSafeCompare(await hashPassword(password, parts[0]), storedHash);
-}
-
-function parsePermissions(raw, isAdmin) {
-  if (isAdmin) return { ...ADMIN_PERMISSIONS };
-  let parsed = {};
-  if (typeof raw === 'string') {
-    try { parsed = JSON.parse(raw); } catch {}
-  } else if (raw && typeof raw === 'object') {
-    parsed = raw;
-  }
-  const result = {};
-  for (const key of Object.keys(DEFAULT_USER_PERMISSIONS)) {
-    result[key] = typeof parsed[key] === 'boolean' ? parsed[key] : DEFAULT_USER_PERMISSIONS[key];
-  }
-  return result;
-}
-
 async function authenticateRequest(request, env, path) {
   const authHeader = request.headers.get('Authorization') || '';
   const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
@@ -2109,37 +1783,7 @@ async function handleDeleteProject(projectId, env, auth) {
 // ============================================================================
 // 11) دوال مساعدة للوسائط
 // ============================================================================
-function arrayBufferToBase64(buffer) {
-  const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
-  let binary = '';
-  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(binary);
-}
-function base64ToUint8Array(base64) {
-  const binary = atob(base64.includes(',') ? base64.split(',')[1] : base64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-  return bytes;
-}
-function detectImageMime(bytes) {
-  if (bytes.length >= 4 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return 'image/png';
-  if (bytes.length >= 4 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46) return 'image/webp';
-  return 'image/jpeg';
-}
-function guessExtension(mimeType, fileName) {
-  if (fileName && fileName.includes('.')) { const ext = fileName.split('.').pop().toLowerCase().replace(/[^a-z0-9]/g, ''); if (ext) return ext; }
-  return { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'video/mp4': 'mp4', 'audio/wav': 'wav', 'audio/mpeg': 'mp3', 'application/pdf': 'pdf', 'text/plain': 'txt', 'text/markdown': 'md', 'application/json': 'json' }[mimeType] || 'bin';
-}
-function pcmToWav(pcmBytes, sampleRate = 24000, numChannels = 1, bitsPerSample = 16) {
-  const byteRate = (sampleRate * numChannels * bitsPerSample) / 8, blockAlign = (numChannels * bitsPerSample) / 8, dataSize = pcmBytes.byteLength;
-  const buffer = new ArrayBuffer(44 + dataSize), view = new DataView(buffer);
-  const w = (o, s) => { for (let i = 0; i < s.length; i++) view.setUint8(o + i, s.charCodeAt(i)); };
-  w(0, 'RIFF'); view.setUint32(4, 36 + dataSize, true); w(8, 'WAVE'); w(12, 'fmt '); view.setUint32(16, 16, true); view.setUint16(20, 1, true);
-  view.setUint16(22, numChannels, true); view.setUint32(24, sampleRate, true); view.setUint32(28, byteRate, true); view.setUint16(32, blockAlign, true);
-  view.setUint16(34, bitsPerSample, true); w(36, 'data'); view.setUint32(40, dataSize, true);
-  new Uint8Array(buffer, 44).set(pcmBytes);
-  return new Uint8Array(buffer);
-}
+
 
 // ============================================================================
 // 12) الواجهة المدمجة الاحترافية (Pro v2.2 مع استيراد GitHub للمدير فقط)
