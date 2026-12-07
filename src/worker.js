@@ -11,7 +11,7 @@ import {
 } from './services/auth.js';
 import {
   handleGithubRepos, handleGithubTree, handleGithubImport,
-  handleGithubSync, handleGithubUnlink,
+  handleGithubSync, handleGithubUnlink, handleGithubPush,
 } from './services/github.js';
 import { handleChatCompletions } from './handlers/chat.js';
 import {
@@ -68,6 +68,7 @@ export default {
         if (path === '/v1/github/repos' && request.method === 'GET') return await handleGithubRepos(url, env);
         if (path === '/v1/github/tree' && request.method === 'POST') return await handleGithubTree(request, env);
         if (path === '/v1/github/import' && request.method === 'POST') return await handleGithubImport(request, env, auth);
+        if (path === '/v1/github/push' && request.method === 'POST') return await handleGithubPush(request, env, auth);
         const syncMatch = path.match(/^\/v1\/github\/sync\/([^/]+)$/);
         if (syncMatch && request.method === 'POST') return await handleGithubSync(decodeURIComponent(syncMatch[1]), env, auth);
         const unlinkMatch = path.match(/^\/v1\/github\/link\/([^/]+)$/);

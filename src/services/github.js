@@ -1,6 +1,6 @@
 // @ts-nocheck
 import { GATEWAY_CONFIG } from '../config/providers.js';
-import { jsonResponse } from '../utils/helpers.js';
+import { jsonResponse, arrayBufferToBase64 } from '../utils/helpers.js';
 import {
   ensureProject,
   storeMediaInR2,
@@ -370,4 +370,75 @@ export async function handleGithubUnlink(projectId, env) {
   }
   await env.DB.prepare('DELETE FROM project_github WHERE project_id = ?').bind(projectId).run();
   return jsonResponse({ unlinked: true, project_id: projectId });
+}
+
+export async function handleGithubPush(request, env, auth) {
+  if (!env.GITHUB_TOKEN || !String(env.GITHUB_TOKEN).trim()) {
+    return jsonResponse({ error: { message: 'يجب إضافة GITHUB_TOKEN بصلاحية Contents (Read and write) في Cloudflare Secrets.' } }, 400);
+  }
+  const body = await request.json().catch(() => ({}));
+  let owner = String(body.owner || '').trim();
+  let repo = String(body.repo || '').trim();
+  let branch = String(body.branch || '').trim();
+  const projectId = String(body.project_id || '').trim();
+
+  if ((!owner || !repo) && projectId) {
+    const link = await env.DB.prepare('SELECT owner, repo, branch FROM project_github WHERE project_id = ?').bind(projectId).first();
+    if (link) {
+      owner = owner || link.owner;
+      repo = repo || link.repo;
+      branch = branch || link.branch;
+    }
+  }
+  branch = branch || 'main';
+  const filePath = String(body.path || '').trim().replace(/^\/+/, '');
+  const content = typeof body.content === "string" ? body.content : "";
+  const commitMsg = String(body.message || ('Update ' + filePath + ' via AI Shami Gateway')).trim().slice(0, 200);
+
+  if (!owner || !repo || !filePath) {
+    return jsonResponse({ error: { message: 'المستودع ومسار الملف (path) مطلوبان.' } }, 400);
+  }
+  if (filePath.includes('..')) {
+    return jsonResponse({ error: { message: 'مسار الملف غير صالح.' } }, 400);
+  }
+
+  const encodedPath = filePath.split('/').map(encodeURIComponent).join('/');
+  const baseUrl = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${encodedPath}`;
+
+  let sha = null;
+  const getRes = await fetchWithTimeout(`${baseUrl}?ref=${encodeURIComponent(branch)}`, { headers: githubHeaders(env) }, 15_000);
+  if (getRes.ok) {
+    const existing = await getRes.json().catch(() => ({}));
+    sha = existing?.sha || null;
+  } else if (getRes.status !== 404) {
+    const errTxt = await getRes.text().catch(() => '');
+    return jsonResponse({ error: { message: `تعذّر فحص الملف (${getRes.status}): ${extractReadableError(errTxt, getRes.status)}` } }, getRes.status);
+  }
+
+  const b64 = arrayBufferToBase64(new TextEncoder().encode(content));
+  const payload = { message: commitMsg, content: b64, branch };
+  if (sha) payload.sha = sha;
+
+  const putRes = await fetchWithTimeout(baseUrl, {
+    method: 'PUT',
+    headers: githubHeaders(env, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify(payload),
+  }, 20_000);
+
+  if (!putRes.ok) {
+    const errTxt = await putRes.text().catch(() => '');
+    const hint = putRes.status === 403 ? ' (تأكد أن GITHUB_TOKEN يملك صلاحية Contents: Read and write)' : '';
+    return jsonResponse({ error: { message: `فشل الرفع إلى GitHub (${putRes.status}): ${extractReadableError(errTxt, putRes.status)}${hint}` } }, putRes.status);
+  }
+
+  const putData = await putRes.json().catch(() => ({}));
+  return jsonResponse({
+    ok: true,
+    action: sha ? 'updated' : 'created',
+    path: filePath,
+    branch,
+    commit_sha: putData?.commit?.sha || '',
+    commit_url: putData?.commit?.html_url || '',
+    file_url: putData?.content?.html_url || '',
+  });
 }

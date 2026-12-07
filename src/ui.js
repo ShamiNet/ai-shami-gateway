@@ -244,6 +244,25 @@ export const INDEX_HTML = `<!DOCTYPE html>
     </div>
   </div>
 
+  <!-- نافذة رفع ملف إلى GitHub -->
+  <div id="ghPushModal" class="overlay" onclick="if(event.target===this) closeModal('ghPushModal')">
+    <div class="modal-box" style="max-width:740px">
+      <div class="row" style="justify-content:space-between;flex-wrap:wrap">
+        <div><strong style="color:var(--accent);font-size:15px">رفع تعديل إلى GitHub (Commit &amp; Push)</strong><div class="small" id="ghPushRepoInfo"></div></div>
+        <button class="secondary xs" onclick="closeModal('ghPushModal')">إغلاق</button>
+      </div>
+      <div class="grid-2">
+        <input id="ghPushPath" placeholder="مسار الملف (مثال: src/worker.js)" dir="ltr" />
+        <input id="ghPushMessage" placeholder="رسالة الـ Commit" value="Update via AI Shami Gateway" />
+      </div>
+      <textarea id="ghPushContent" rows="13" dir="ltr" style="font-family:ui-monospace,Consolas,monospace;font-size:12.5px" placeholder="محتوى الملف الكامل..."></textarea>
+      <div class="row" style="justify-content:space-between;flex-wrap:wrap">
+        <label class="row small" style="cursor:pointer"><input id="ghPushSyncAfter" type="checkbox" checked /><span>تحديث سياق المشروع (Sync) بعد الرفع تلقائياً</span></label>
+        <button id="ghPushSubmitBtn" onclick="submitGithubPush()" style="background:linear-gradient(135deg,#16a34a,#0d9488)">رفع إلى GitHub</button>
+      </div>
+    </div>
+  </div>
+
   <!-- نافذة API -->
   <div id="apiModal" class="overlay" onclick="if(event.target===this) closeModal('apiModal')">
     <div class="modal-box">
@@ -455,7 +474,7 @@ export const INDEX_HTML = `<!DOCTYPE html>
         </div>
         <div class="row">
           <button id="ghIncludeToggle" class="pill-toggle on" type="button" onclick="toggleIncludeGithub()">تضمين الكود: مفعّل</button>
-          <button id="ghSyncBtn" class="secondary xs" type="button" onclick="syncCurrentGithubRepo()">تحديث (Sync)</button>
+          <button class="xs" type="button" style="background:linear-gradient(135deg,#16a34a,#0d9488)" onclick="openGithubPushModal('')">رفع ملف (Push)</button><button id="ghSyncBtn" class="secondary xs" type="button" onclick="syncCurrentGithubRepo()">تحديث (Sync)</button>
           <button class="danger" type="button" onclick="unlinkCurrentGithubRepo()">فك الربط</button>
         </div>
       </div>
@@ -566,6 +585,7 @@ export const INDEX_HTML = `<!DOCTYPE html>
           var isArt = (lang === 'html' || lang === 'htm' || lang === 'svg');
           html += '<div class="code-wrap"><div class="code-head"><span>' + escapeHtml(lang) + '</span><div class="row">' +
             (isArt ? '<button class="xs preview-artifact-btn" type="button">معاينة Artifact</button>' : '') +
+            ((currentUser && currentUser.is_admin && currentProjectGithub) ? '<button class="xs push-gh-btn" type="button" style="background:linear-gradient(135deg,#16a34a,#0d9488)">رفع لـ GitHub</button>' : '') +
             '<button class="secondary xs copy-code-btn" type="button">نسخ الكود</button></div></div><pre><code>' + escapeHtml(cleanCode) + '</code></pre></div>';
         } else if (blocks[i]) html += '<div style="margin:4px 0">' + renderInlineMarkdown(blocks[i]) + '</div>';
       }
@@ -710,6 +730,51 @@ export const INDEX_HTML = `<!DOCTYPE html>
     }
 
     function toggleIncludeGithub() { includeGithubInChat = !includeGithubInChat; renderGithubActiveBar(); }
+
+    function openGithubPushModal(codeStr) {
+      if (!currentProjectGithub) { toast('هذا المشروع غير مرتبط بمستودع GitHub', true); return; }
+      document.getElementById('ghPushRepoInfo').textContent = currentProjectGithub.owner + '/' + currentProjectGithub.repo + ' (' + currentProjectGithub.branch + ')';
+      document.getElementById('ghPushContent').value = codeStr || '';
+      var guessed = '';
+      var firstLine = String(codeStr || '').split(NL)[0] || '';
+      var m = firstLine.match(/^(?:\/\/|#|\/\*|<!--)\s*(?:file:\s*)?([a-zA-Z0-9_.\-\/]+\.[a-zA-Z0-9]{1,8})/i);
+      if (m) guessed = m[1];
+      var saved = localStorage.getItem('gw_last_push_path_' + currentProjectId) || '';
+      document.getElementById('ghPushPath').value = guessed || saved;
+      document.getElementById('ghPushMessage').value = 'Update via AI Shami Gateway';
+      document.getElementById('ghPushModal').classList.add('open');
+    }
+
+    async function submitGithubPush() {
+      if (!currentProjectGithub) return;
+      var path = document.getElementById('ghPushPath').value.trim();
+      var message = document.getElementById('ghPushMessage').value.trim() || ('Update ' + path);
+      var content = document.getElementById('ghPushContent').value;
+      var syncAfter = document.getElementById('ghPushSyncAfter').checked;
+      if (!path) return toast('أدخل مسار الملف أولاً (مثل: src/worker.js)', true);
+      var btn = document.getElementById('ghPushSubmitBtn');
+      btn.disabled = true; btn.textContent = 'جاري الرفع...';
+      try {
+        var res = await apiFetch('/v1/github/push', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            project_id: currentProjectId,
+            owner: currentProjectGithub.owner,
+            repo: currentProjectGithub.repo,
+            branch: currentProjectGithub.branch,
+            path: path,
+            message: message,
+            content: content
+          })
+        });
+        localStorage.setItem('gw_last_push_path_' + currentProjectId, res.path);
+        closeModal('ghPushModal');
+        toast((res.action === 'created' ? 'تم إنشاء ورفع ' : 'تم تحديث ') + res.path + ' على GitHub');
+        if (syncAfter) await syncCurrentGithubRepo();
+      } catch (e) { toast(e.message, true); }
+      finally { btn.disabled = false; btn.textContent = 'رفع إلى GitHub'; }
+    }
 
     async function syncCurrentGithubRepo() {
       if (!currentProjectId || !currentProjectGithub) return;
@@ -1088,6 +1153,7 @@ export const INDEX_HTML = `<!DOCTYPE html>
     document.getElementById('messages').addEventListener('click', function(e) {
       var chip = e.target.closest('[data-q]'); if (chip) { document.getElementById('promptInput').value = chip.getAttribute('data-q'); sendRequest(); return; }
       var art = e.target.closest('.preview-artifact-btn'); if (art) { openArtifactPreview(art.closest('.code-wrap').querySelector('code').textContent || ''); return; }
+      var pg = e.target.closest('.push-gh-btn'); if (pg) { openGithubPushModal(pg.closest('.code-wrap').querySelector('code').textContent || ''); return; }
       var cc = e.target.closest('.copy-code-btn'); if (cc) { navigator.clipboard.writeText(cc.closest('.code-wrap').querySelector('code').textContent || '').then(function() { toast('تم نسخ الكود'); }); return; }
       var cm = e.target.closest('.copy-msg-btn'); if (cm) navigator.clipboard.writeText(cm.getAttribute('data-raw') || '').then(function() { toast('تم نسخ الرد'); });
     });
