@@ -1,0 +1,18 @@
+name = "aishami"
+main = "src/worker.js"
+compatibility_date = "2026-01-01"
+
+[placement]
+mode = "smart"
+
+[ai]
+binding = "AI"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "free_api_db"
+database_id = "ce77e85f-5eb6-452c-8bdc-1f38bb95106a"
+
+[[r2_buckets]]
+binding = "MEDIA"
+bucket_name = "free-ai-media"
