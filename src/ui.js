@@ -737,8 +737,12 @@ export const INDEX_HTML = `<!DOCTYPE html>
       document.getElementById('ghPushContent').value = codeStr || '';
       var guessed = '';
       var firstLine = String(codeStr || '').split(NL)[0] || '';
-      var m = firstLine.match(/^(?:\/\/|#|\/\*|<!--)\s*(?:file:\s*)?([a-zA-Z0-9_.\-\/]+\.[a-zA-Z0-9]{1,8})/i);
-      if (m) guessed = m[1];
+      var t = firstLine.trim();
+      if (t.indexOf('//') === 0 || t.indexOf('/*') === 0) t = t.slice(2).trim();
+      else if (t.indexOf('#') === 0) t = t.slice(1).trim();
+      if (t.toLowerCase().indexOf('file:') === 0) t = t.slice(5).trim();
+      var cand = t.split(' ')[0] || '';
+      if (cand.indexOf('.') > 0 && cand.indexOf('..') === -1 && cand.length < 120) guessed = cand;
       var saved = localStorage.getItem('gw_last_push_path_' + currentProjectId) || '';
       document.getElementById('ghPushPath').value = guessed || saved;
       document.getElementById('ghPushMessage').value = 'Update via AI Shami Gateway';
